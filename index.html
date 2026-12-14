@@ -49,6 +49,7 @@ document.documentElement.setAttribute('data-theme',t);})();
       <input id="fWaterNew" class="hidden" placeholder="Название нового водоёма">
       <label>Место (необязательно)<select id="fSpot"></select></label>
       <input id="fSpotNew" class="hidden" placeholder="Название нового места">
+      <label>Комментарий к выезду (необязательно)<textarea id="fNote" rows="3" placeholder="Погода, клёв, что запомнилось…"></textarea></label>
     </div>
     <div id="catches"></div>
     <button id="addCatch" class="btn ghost wide">＋ Ещё улов</button>
@@ -66,6 +67,9 @@ document.documentElement.setAttribute('data-theme',t);})();
     <div id="sentBox"></div>
   </section>
 
+  <!-- ===== Статистика ===== -->
+  <section id="view-stats" class="view"><div id="statsRoot"></div></section>
+
   <!-- ===== Ещё ===== -->
   <section id="view-more" class="view">
     <div class="card">
@@ -76,6 +80,14 @@ document.documentElement.setAttribute('data-theme',t);})();
       <p class="hint">Если «Вставить из буфера» не сработало, вставь текст сюда вручную:</p>
       <textarea id="catText" rows="3" placeholder="Вставь сюда текст справочника"></textarea>
       <button id="catTextBtn" class="btn ghost wide">Загрузить из текста</button>
+    </div>
+    <div class="card" id="addCard">
+      <h3>➕ Добавить в справочник</h3>
+      <p class="hint">Новое название сразу появится в списках на телефоне, а на Mac попадёт при следующей отправке.</p>
+      <div class="seg2" id="addKind"><button data-k="lure" class="on">Приманка</button><button data-k="water">Водоём</button><button data-k="spot">Место</button><button data-k="species">Рыба</button></div>
+      <div id="addFields"></div>
+      <button id="addSave" class="btn primary wide">Добавить</button>
+      <div id="addList"></div>
     </div>
     <div class="card">
       <h3>Как пользоваться</h3>
@@ -99,9 +111,13 @@ document.documentElement.setAttribute('data-theme',t);})();
 <nav class="bar">
   <button data-view="new" class="active"><span>➕</span>Запись</button>
   <button data-view="list"><span>📋</span>Выезды<i id="badge" class="badge hidden">0</i></button>
+  <button data-view="stats"><span>📊</span>Статистика</button>
   <button data-view="more"><span>⚙️</span>Ещё</button>
 </nav>
+<div id="sheet" class="sheet hidden"><div class="sheet-bar"><button id="sheetClose" class="icon" aria-label="Закрыть">✕</button></div><div id="sheetBody"></div></div>
+<div id="viewer" class="viewer hidden"><img id="vImg" alt=""><div id="vCap" class="vcap"></div></div>
 <div id="toast"></div>
 <script src="app.js"></script>
+<script src="stats.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 'use strict';
 /* Код Спиннингиста — запись уловов на телефоне. Работает без интернета, всё хранится на телефоне. */
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 const FORMAT_PHONE = 'rybalka-phone-v1';
 const FORMAT_CATALOG = 'rybalka-catalog-v1';
 const CONDS = ['С берега', 'С лодки', 'Со льда'];
@@ -48,7 +48,9 @@ let editingUid = null;       // какой выезд сейчас правим
 let cond = CONDS[0];
 let recent = [];             // недавно использованные приманки
 let prepared = null;         // заранее собранный файл для отправки
-let storageOk = null;        // проверка, что телефон сохраняет данные
+let storageOk = null;
+let additions = { lures: [], waters: [], spots: [], species: [] };   // новые названия, добавленные на телефоне
+let mergedCat = null;        // справочник с Mac + новые названия с телефона        // проверка, что телефон сохраняет данные
 
 function toast(msg, isErr) {
   const t = $('#toast');
@@ -62,6 +64,7 @@ function showView(name) {
   $$('.bar button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'list') refreshList();
   if (name === 'more') renderMore();
+  if (name === 'stats' && window.renderStats) renderStats();
   window.scrollTo(0, 0);
 }
 $$('.bar button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -76,26 +79,40 @@ $('#themeBtn').addEventListener('click', () => {
 });
 
 /* ------------------------------ справочник ------------------------------ */
-const waterNames = () => (catalog ? catalog.waters.slice().sort(byRu) : []);
-const spotNames = w => (catalog ? catalog.spots.filter(s => s.water === w).map(s => s.name).sort(byRu) : []);
-const speciesNames = () => (catalog ? catalog.species.slice().sort(byRu) : []);
+const emptyAdditions = () => ({ lures: [], waters: [], spots: [], species: [] });
+const additionsCount = () => additions.lures.length + additions.waters.length + additions.spots.length + additions.species.length;
+const exportKey = list => list.map(e => e.uid).sort().join(',') + '|a' + additionsCount();
+function rebuildMerged() {
+  if (!catalog && !additionsCount()) { mergedCat = null; return; }
+  const base = catalog || { waters: [], spots: [], species: [], lures: [], recent_lures: [] };
+  const waters = [...new Set(base.waters.concat(additions.waters))];
+  const spots = base.spots.concat(additions.spots.filter(x => !base.spots.some(s => s.water === x.water && s.name === x.name)));
+  const species = [...new Set(base.species.concat(additions.species))];
+  const lures = base.lures.concat(additions.lures.filter(x => !base.lures.some(l => l.brand === x.brand && l.model === x.model)));
+  mergedCat = Object.assign({}, base, { waters, spots, species, lures });
+}
+const thumbOf = l => (catalog && catalog.lure_thumbs && catalog.lure_thumbs[lureKey(l)]) || '';
+
+const waterNames = () => (mergedCat ? mergedCat.waters.slice().sort(byRu) : []);
+const spotNames = w => (mergedCat ? mergedCat.spots.filter(s => s.water === w).map(s => s.name).sort(byRu) : []);
+const speciesNames = () => (mergedCat ? mergedCat.species.slice().sort(byRu) : []);
 const lureKey = l => l.brand + '|' + l.model;
 const lureLabel = l => l.brand + ' — ' + l.model;
-const findLure = (brand, model) => (catalog ? catalog.lures.find(l => l.brand === brand && l.model === model) : null);
+const findLure = (brand, model) => (mergedCat ? mergedCat.lures.find(l => l.brand === brand && l.model === model) : null);
 
 function searchLures(q) {
-  if (!catalog) return [];
+  if (!mergedCat) return [];
   const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) {
     const seen = new Set(), out = [];
-    recent.concat((catalog.recent_lures || []).map(l => lureKey(l))).forEach(k => {
+    recent.concat((mergedCat.recent_lures || []).map(l => lureKey(l))).forEach(k => {
       if (seen.has(k)) return; seen.add(k);
       const [b, ...m] = k.split('|'); const l = findLure(b, m.join('|'));
       if (l) out.push(l);
     });
     return out.slice(0, 8);
   }
-  return catalog.lures.filter(l => { const hay = lureLabel(l).toLowerCase(); return tokens.every(t => hay.includes(t)); }).slice(0, 8);
+  return mergedCat.lures.filter(l => { const hay = lureLabel(l).toLowerCase(); return tokens.every(t => hay.includes(t)); }).slice(0, 8);
 }
 
 async function setCatalog(obj, silent) {
@@ -104,6 +121,7 @@ async function setCatalog(obj, silent) {
   }
   catalog = obj;
   await kvSet('catalog', obj);
+  rebuildMerged();
   fillWater();
   $$('#catches .catch').forEach(refreshSpecies);
   renderMore(); updateBanners();
@@ -183,7 +201,7 @@ function addCatch(init) {
       <label>Приманка<input class="lure-q" placeholder="Начни вводить бренд или модель" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
       <div class="suggest"></div>
     </div>
-    <div class="chosen hidden"><span class="ch-text"></span><button class="link ch-x" type="button">✕</button></div>
+    <div class="chosen hidden"><span class="ch-th"></span><span class="ch-text"></span><button class="link ch-x" type="button">✕</button></div>
     <button class="link nl-toggle" type="button">Приманки нет в списке</button>
     <div class="newlure hidden">
       <div class="two"><label>Бренд<input class="nl-brand"></label><label>Модель<input class="nl-model"></label></div>
@@ -205,12 +223,16 @@ function addCatch(init) {
 
   const lureQ = $('.lure-q', el), sug = $('.suggest', el);
   const showSuggest = () => {
-    sug.innerHTML = searchLures(lureQ.value).map(l =>
-      `<button type="button" class="sug" data-k="${esc(lureKey(l))}">${esc(lureLabel(l))}<small>${esc(l.category)} · ${esc(l.type)}</small></button>`).join('');
+    sug.innerHTML = searchLures(lureQ.value).map(l => {
+      const th = thumbOf(l);
+      return `<button type="button" class="sug" data-k="${esc(lureKey(l))}"><span class="sug-th">${th ? `<img src="${th}" alt="">` : '🎣'}</span>`
+        + `<span class="sug-tx">${esc(lureLabel(l))}<small>${esc(l.category)} · ${esc(l.type)}</small></span></button>`;
+    }).join('');
   };
   const chooseLure = l => {
     c.lure = { brand: l.brand, model: l.model, category: l.category, type: l.type };
     $('.ch-text', el).textContent = lureLabel(l);
+    $('.ch-th', el).innerHTML = thumbOf(l) ? `<img src="${thumbOf(l)}" alt="">` : '🎣';
     $('.chosen', el).classList.remove('hidden'); $('.lure-box', el).classList.add('hidden');
     $('.nl-toggle', el).classList.add('hidden'); $('.newlure', el).classList.add('hidden');
   };
@@ -295,7 +317,7 @@ function collectEntry() {
     const w = parseInt($('.weight', el).value, 10);
     return { lure, species: { name: sp }, qty: c.qty, weight_g: w > 0 ? w : null, photo: c.photo || null };
   });
-  return { date, condition: cond, water: { name: water }, spot: spot ? { name: spot } : null, catches };
+  return { date, condition: cond, water: { name: water }, spot: spot ? { name: spot } : null, catches, note: $('#fNote').value.trim() };
 }
 
 async function saveTrip() {
@@ -307,7 +329,7 @@ async function saveTrip() {
   e.catches.forEach(c => { const k = lureKey(c.lure); recent = [k].concat(recent.filter(x => x !== k)).slice(0, 12); });
   await kvSet('recent', recent);
   await kvSet('last', { water: $('#fWater').value, waterNew: $('#fWaterNew').value, spot: $('#fSpot').value, cond });
-  endEdit();
+  endEdit(); $('#fNote').value = '';
   $('#catches').innerHTML = ''; addCatch();
   schedulePrepare(); updateBadge();
   toast(old ? 'Изменения сохранены ✅' : 'Выезд сохранён ✅ Уловов: ' + e.catches.length);
@@ -316,12 +338,12 @@ async function saveTrip() {
 $('#saveTrip').addEventListener('click', saveTrip);
 
 function endEdit() { editingUid = null; $('#editBanner').classList.add('hidden'); $('#saveTrip').textContent = 'Сохранить выезд'; }
-$('#cancelEdit').addEventListener('click', () => { endEdit(); $('#catches').innerHTML = ''; addCatch(); });
+$('#cancelEdit').addEventListener('click', () => { endEdit(); $('#fNote').value = ''; $('#catches').innerHTML = ''; addCatch(); });
 
 async function startEdit(uid) {
   const e = await entGet(uid); if (!e) return;
   editingUid = uid;
-  $('#fDate').value = e.date; cond = e.condition; paintCond();
+  $('#fDate').value = e.date; cond = e.condition; paintCond(); $('#fNote').value = e.note || '';
   const w = e.water.name;
   if (waterNames().includes(w)) { fillWater(w); $('#fWater').value = w; onWater(''); }
   else { fillWater('__new__'); $('#fWater').value = '__new__'; onWater(''); $('#fWaterNew').value = w; }
@@ -344,7 +366,7 @@ async function updateBadge() {
 const entryHtml = e => {
   const lines = e.catches.map(c => `${esc(c.species.name)} ×${c.qty}${c.weight_g ? ' · ' + c.weight_g + ' г' : ''}${c.photo ? ' · 📷' : ''} — ${esc(c.lure.brand)} ${esc(c.lure.model)}`).join('<br>');
   return `<div class="entry" data-uid="${esc(e.uid)}"><b>${esc(fmtDate(e.date))}</b> · ${esc(e.water.name)}${e.spot ? ', ' + esc(e.spot.name) : ''} · ${esc(e.condition)}
-    <small>${lines}</small><div class="acts"><button data-act="edit">✏️ Изменить</button><button data-act="del">🗑 Удалить</button></div></div>`;
+    <small>${lines}</small>${e.note ? `<small class="enote">📝 ${esc(e.note.length > 140 ? e.note.slice(0, 140) + '…' : e.note)}</small>` : ''}<div class="acts"><button data-act="edit">✏️ Изменить</button><button data-act="del">🗑 Удалить</button></div></div>`;
 };
 async function refreshList() {
   const all = (await entAll()).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
@@ -356,8 +378,9 @@ async function refreshList() {
     ? `<div class="card"><h3>Отправлено на Mac (${sent.length})</h3>${sent.map(entryHtml).join('')}
         <button id="clearSent" class="btn primary wide" style="margin-top:12px;">✅ Загрузил на Mac — убрать отправленные</button>
         <button id="resendAll" class="btn ghost wide">Отправить ещё раз</button></div>` : '';
-  $('#sendBtn').disabled = pend.length === 0;
-  $('#sendHint').textContent = pend.length ? `К отправке: ${pend.length}. Файл откроется в окне «Поделиться» — выбери AirDrop и свой Mac.`
+  $('#sendBtn').disabled = pend.length === 0 && !additionsCount();
+  $('#sendHint').textContent = (pend.length || additionsCount())
+    ? `К отправке: выездов ${pend.length}${additionsCount() ? `, новых названий в справочнике ${additionsCount()}` : ''}. Файл откроется в окне «Поделиться» — выбери AirDrop и свой Mac.`
     : 'Когда появятся записи, их можно будет отправить на Mac.';
   updateBadge();
   if (pend.length && !prepared) schedulePrepare();
@@ -372,6 +395,7 @@ $('#view-list').addEventListener('click', async e => {
   }
   if (e.target.id === 'clearSent' && confirm('Убрать с телефона все отправленные записи? Убедись, что они загружены на Mac.')) {
     for (const x of (await entAll()).filter(x => x.status === 'exported')) await entDel(x.uid);
+    await clearAdditions();
     refreshList(); toast('Отправленные записи убраны');
   }
   if (e.target.id === 'resendAll') sendToMac(true);
@@ -379,9 +403,9 @@ $('#view-list').addEventListener('click', async e => {
 
 /* ------------------------------ отправка на Mac ------------------------------ */
 async function buildExportFile(entries) {
-  const out = { format: FORMAT_PHONE, exported_at: new Date().toISOString(), app_version: APP_VERSION, entries: [] };
+  const out = { format: FORMAT_PHONE, exported_at: new Date().toISOString(), app_version: APP_VERSION, entries: [], catalog_additions: additions };
   for (const e of entries) {
-    const copy = { uid: e.uid, date: e.date, condition: e.condition, water: e.water, spot: e.spot, catches: [] };
+    const copy = { uid: e.uid, date: e.date, condition: e.condition, water: e.water, spot: e.spot, note: e.note || '', catches: [] };
     for (const c of e.catches) {
       copy.catches.push({ lure: c.lure, species: c.species, qty: c.qty, weight_g: c.weight_g, photo: c.photo ? await blobToDataURL(c.photo) : null });
     }
@@ -395,8 +419,8 @@ function schedulePrepare() {
   prepared = null; clearTimeout(prepTimer);
   prepTimer = setTimeout(async () => {
     const pend = (await entAll()).filter(e => e.status !== 'exported');
-    if (!pend.length) return;
-    try { prepared = { file: await buildExportFile(pend), uids: pend.map(e => e.uid).sort().join(',') }; } catch (err) { prepared = null; }
+    if (!pend.length && !additionsCount()) return;
+    try { prepared = { file: await buildExportFile(pend), uids: exportKey(pend) }; } catch (err) { prepared = null; }
   }, 250);
 }
 function download(file) {
@@ -407,8 +431,8 @@ function download(file) {
 async function sendToMac(resendAll) {
   const all = await entAll();
   const list = all.filter(e => resendAll || e.status !== 'exported');
-  if (!list.length) return;
-  const key = list.map(e => e.uid).sort().join(',');
+  if (!list.length && !additionsCount()) return;
+  const key = exportKey(list);
   let pack = (!resendAll && prepared && prepared.uids === key) ? prepared : null;
   if (!pack) {
     toast('Готовлю файл…');
@@ -478,6 +502,8 @@ $('#safariOk').addEventListener('click', async () => { try { await kvSet('hideSa
   try {
     catalog = await kvGet('catalog') || null;
     recent = await kvGet('recent') || [];
+    additions = Object.assign(emptyAdditions(), await kvGet('additions') || {});
+    rebuildMerged();
     fillWater();
     const last = await kvGet('last');
     if (last) {
@@ -492,3 +518,73 @@ $('#safariOk').addEventListener('click', async () => { try { await kvSet('hideSa
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 })();
+
+
+/* ------------------------------ добавить в справочник (на телефоне) ------------------------------ */
+let addKind = 'lure';
+async function saveAdditions() {
+  await kvSet('additions', additions);
+  rebuildMerged(); fillWater(); $$('#catches .catch').forEach(refreshSpecies);
+  renderAdditions(); schedulePrepare(); updateBanners();
+}
+async function clearAdditions() { additions = emptyAdditions(); await saveAdditions(); }
+function renderAddFields() {
+  const f = $('#addFields');
+  $$('#addKind button').forEach(b => b.classList.toggle('on', b.dataset.k === addKind));
+  const brands = mergedCat ? [...new Set(mergedCat.lures.map(l => l.brand))].sort(byRu) : [];
+  if (addKind === 'lure') {
+    f.innerHTML = `<label>Бренд<input id="afBrand" list="brandList" placeholder="Например, Keitech" autocapitalize="words"><datalist id="brandList">${brands.map(b => `<option value="${esc(b)}">`).join('')}</datalist></label>
+      <label>Модель / серия<input id="afModel" placeholder="Например, Easy Shiner 4 #11"></label>
+      <div class="two"><label>Категория<input id="afCat" placeholder="Воблеры…"></label><label>Тип<input id="afType" placeholder="Минноу…"></label></div>`;
+  } else if (addKind === 'water') {
+    f.innerHTML = '<label>Название водоёма<input id="afName" placeholder="Например, р. Свапа"></label>';
+  } else if (addKind === 'spot') {
+    f.innerHTML = `<label>Водоём<select id="afWater">${waterNames().map(w => `<option>${esc(w)}</option>`).join('')}</select></label>
+      <label>Название места<input id="afName" placeholder="Например, Старая сетка"></label>`;
+  } else {
+    f.innerHTML = '<label>Название рыбы<input id="afName" placeholder="Например, Жерех"></label>';
+  }
+}
+function renderAdditions() {
+  const items = []
+    .concat(additions.lures.map((x, i) => ['lures', i, `🎣 ${x.brand} — ${x.model}`]))
+    .concat(additions.waters.map((x, i) => ['waters', i, `🌊 ${x}`]))
+    .concat(additions.spots.map((x, i) => ['spots', i, `📍 ${x.name} (${x.water})`]))
+    .concat(additions.species.map((x, i) => ['species', i, `🐟 ${x}`]));
+  $('#addList').innerHTML = items.length
+    ? `<p class="hint">Ждут отправки на Mac (${items.length}):</p>` + items.map(([k, i, t]) => `<div class="addrow"><span>${esc(t)}</span><button class="link" data-rm="${k}:${i}">убрать</button></div>`).join('')
+      + '<button class="link" id="addClear">Убрать все (когда они уже загружены на Mac и справочник обновлён)</button>'
+    : '';
+}
+$('#addKind').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { addKind = b.dataset.k; renderAddFields(); } });
+$('#addList').addEventListener('click', async e => {
+  const rm = e.target.closest('[data-rm]');
+  if (rm) { const [k, i] = rm.dataset.rm.split(':'); additions[k].splice(Number(i), 1); await saveAdditions(); return; }
+  if (e.target.id === 'addClear' && confirm('Убрать все новые названия с телефона? Сделай это, когда они загружены на Mac и справочник обновлён.')) await clearAdditions();
+});
+$('#addSave').addEventListener('click', async () => {
+  const v = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+  try {
+    if (addKind === 'lure') {
+      const brand = v('afBrand'), model = v('afModel');
+      if (!brand || !model) throw new Error('Нужны бренд и модель');
+      if (findLure(brand, model)) throw new Error('Такая приманка уже есть в справочнике');
+      additions.lures.push({ brand, model, category: v('afCat') || 'Прочее', type: v('afType') || 'Прочее' });
+    } else if (addKind === 'water') {
+      const name = v('afName'); if (!name) throw new Error('Введи название');
+      if (waterNames().includes(name)) throw new Error('Такой водоём уже есть');
+      additions.waters.push(name);
+    } else if (addKind === 'spot') {
+      const name = v('afName'), water = $('#afWater') ? $('#afWater').value : '';
+      if (!water) throw new Error('Сначала нужен хотя бы один водоём'); if (!name) throw new Error('Введи название места');
+      if (spotNames(water).includes(name)) throw new Error('Такое место на этом водоёме уже есть');
+      additions.spots.push({ water, name });
+    } else {
+      const name = v('afName'); if (!name) throw new Error('Введи название');
+      if (speciesNames().includes(name)) throw new Error('Такая рыба уже есть');
+      additions.species.push(name);
+    }
+    await saveAdditions(); renderAddFields(); toast('Добавлено ✅ Отправь на Mac во вкладке «Выезды».');
+  } catch (err) { toast(err.message, true); }
+});
+renderAddFields(); renderAdditions();
